@@ -11,11 +11,20 @@ import { HistoryJournal } from "@/components/screens/HistoryJournal";
 import { MarketsScreen } from "@/components/screens/MarketsScreen";
 import { SettingsScreen } from "@/components/screens/SettingsScreen";
 import { useTradingStore } from "@/store/useTradingStore";
+import { useEffect } from "react";
 
 const queryClient = new QueryClient();
 
 function AppContent() {
-  const { activeTab, terminalState } = useTradingStore();
+  const { activeTab, terminalState, checkApiConnection, fetchHistory, fetchStrategies } = useTradingStore();
+
+  // Au démarrage : vérifier la connexion API Docker et charger les données
+  useEffect(() => {
+    checkApiConnection().then(() => {
+      fetchHistory();
+      fetchStrategies();
+    });
+  }, []);
 
   return (
     <div className="min-h-screen flex flex-col bg-background">

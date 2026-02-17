@@ -18,29 +18,35 @@ function fileToBase64(file: File): Promise<string> {
 const responseSchema = {
   type: SchemaType.OBJECT,
   properties: {
-    bias: { type: SchemaType.STRING, enum: ["BULLISH", "BEARISH", "NEUTRAL"] },
-    entry: { type: SchemaType.STRING, description: "price as string with $ prefix" },
-    sl: { type: SchemaType.STRING, description: "stop loss price as string with $ prefix" },
-    tp: { type: SchemaType.STRING, description: "take profit price as string with $ prefix" },
-    rr: { type: SchemaType.STRING, description: "risk:reward ratio as string like 1:3.2" },
+    bias: { type: SchemaType.STRING, enum: ["BULLISH", "BEARISH", "WATCH_LONG", "WATCH_SHORT", "NEUTRAL"] },
+    entry: { type: SchemaType.STRING, description: "price as string with $ prefix, or — if NEUTRAL/WATCH" },
+    sl: { type: SchemaType.STRING, description: "stop loss price as string with $ prefix, or — if NEUTRAL/WATCH" },
+    tp: { type: SchemaType.STRING, description: "take profit price as string with $ prefix, or — if NEUTRAL/WATCH" },
+    rr: { type: SchemaType.STRING, description: "risk:reward ratio as string like 1:3.2, or — if NEUTRAL/WATCH" },
     reasoning: {
       type: SchemaType.ARRAY,
       items: { type: SchemaType.STRING },
-      description: "array of reasoning strings explaining the analysis"
+      description: "array of reasoning strings, one per analysis step. Minimum 6 entries."
     },
-    probability: { type: SchemaType.STRING, description: "percentage as string like 84%" },
+    probability: { type: SchemaType.STRING, description: "percentage as string like 72%" },
+    conditionalTriggers: {
+      type: SchemaType.ARRAY,
+      items: { type: SchemaType.STRING },
+      description: "When WATCH_LONG or WATCH_SHORT: specific conditions that would validate the trade. Each string describes one trigger. Empty array if BULLISH, BEARISH, or NEUTRAL."
+    },
   },
-  required: ["bias", "entry", "sl", "tp", "rr", "reasoning", "probability"],
+  required: ["bias", "entry", "sl", "tp", "rr", "reasoning", "probability", "conditionalTriggers"],
 } as any;
 
 export interface ChartAnalysis {
-  bias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  bias: "BULLISH" | "BEARISH" | "WATCH_LONG" | "WATCH_SHORT" | "NEUTRAL";
   entry: string;
   sl: string;
   tp: string;
   rr: string;
   reasoning: string[];
   probability: string;
+  conditionalTriggers?: string[];
 }
 
 // 3. Fonction principale d'analyse
@@ -50,7 +56,8 @@ export async function analyzeChart(
   timeframe: string,
   marketContext: string,
   livePrice?: string | null,
-  customInstruction?: string
+  customInstruction?: string,
+  analysisStyle: 'balanced' | 'high-winrate' | 'high-rr' = 'balanced'
 ): Promise<ChartAnalysis> {
   // Récupérer la clé API depuis .env
   const apiKey = import.meta.env.VITE_GOOGLE_API_KEY;
@@ -70,7 +77,7 @@ export async function analyzeChart(
   const model = genAI.getGenerativeModel({
     model: "gemini-2.5-flash",
     generationConfig: {
-      temperature: 0.5,
+      temperature: 0.2,
       maxOutputTokens: 8192,
       responseMimeType: "application/json",
       responseSchema: responseSchema,
@@ -79,26 +86,84 @@ export async function analyzeChart(
 
   const specificInstructions = customInstruction || STRATEGY_INSTRUCTIONS[strategy.toLowerCase()] || "";
 
+  let styleInstruction = "";
+  if (analysisStyle === 'high-winrate') {
+    styleInstruction = `ANALYSIS STYLE: HIGH WIN RATE MODE
+    - Require AT LEAST 4 out of 6 confluence factors to align before giving a directional bias.
+    - If only 3 factors align (even with derivatives), output NEUTRAL with conditional triggers.
+    - Probability must be >70% to give BULLISH or BEARISH.
+    - Exception: If derivatives show EXTREME signal (funding > 0.03%) + 2 other factors, give directional call.`;
+  } else if (analysisStyle === 'high-rr') {
+    styleInstruction = `ANALYSIS STYLE: HIGH RISK:REWARD MODE
+    - Focus on entries where SL is tight (close to invalidation) and TP is far (next major level).
+    - Accept 3 factors if R:R > 1:3.
+    - Derivatives-driven setups often have excellent R:R — weight them heavily.
+    - Probability can be as low as 50% if R:R is 1:4+.`;
+  } else {
+    styleInstruction = `ANALYSIS STYLE: BALANCED MODE
+    - Require AT LEAST 3 out of 6 confluence factors for a directional bias.
+    - Strong derivatives signal (extreme funding + confirming OI) counts as 2 factors.
+    - Balance probability and R:R. Target minimum 1:1.5 R:R with >55% probability.
+    - Do NOT be overly cautious — if the data tells a clear story, give the call.`;
+  }
+
   const prompt = `${ANALYSIS_PERSONA}
 
-TASK: Analyze the provided trading chart screenshots (${files.length} images provided). use all images to form a cohesive analysis.
+TASK: Analyze the provided trading chart screenshot(s) (${files.length} image(s)). If multiple images are provided, they may show different timeframes or different indicators for the same asset — use ALL of them to form a complete picture.
 
-USER PARAMETERS:
-- Strategy: ${strategy} ${specificInstructions ? `(See specific instructions below)` : ''}
-- Timeframe: ${timeframe}
-- Market Context: ${marketContext}
-${livePrice ? `- Current Live Price: ${livePrice} (Use this for precise levels)` : ''}
+PARAMETERS:
+- Strategy: ${strategy}
+- Timeframe being analyzed: ${timeframe}
+- Market Context from user: ${marketContext}
+${livePrice ? `- CURRENT LIVE PRICE: $${livePrice} — Use this to determine exactly where price is relative to the levels you identify on the chart. This is more accurate than guessing from the chart visually.` : ''}
 
-STRATEGY INSTRUCTIONS (${strategy}):
-${specificInstructions}
+${styleInstruction}
 
-ANALYSIS PROTOCOL:
+STRATEGY-SPECIFIC RULES (${strategy}):
+${specificInstructions || 'No specific strategy rules. Use the general analysis framework.'}
+
+ANALYSIS CHECKLIST (EXECUTE EACH STEP):
 ${COMMON_ANALYSIS_STEPS}
 
-IMPORTANT:
-- Be critical. If the setup is bad, say it.
-- Use the Current Live Price (if provided) to calibrate your visual analysis of Support/Resistance.
-- Respond ONLY with valid JSON matching the exact schema provided.`;
+OUTPUT RULES:
+- Your "reasoning" array MUST contain one entry per analysis step (structure, levels, candles, momentum, sentiment, timing, verdict). Minimum 6 entries.
+- Each reasoning entry should state WHAT YOU SEE on the chart, not generic statements.
+- BAD reasoning example: "Price looks bullish" — too vague, tells nothing.
+- GOOD reasoning example: "Structure: Price formed a Higher Low at $94,200 after bouncing off the 4h 50 EMA, maintaining the HH/HL sequence from the $91,500 low."
+
+YOU HAVE 5 POSSIBLE BIAS VALUES. CHOOSE THE RIGHT ONE:
+
+1. **BULLISH** = Trade NOW. All conditions met for a LONG. Provide entry/SL/TP. conditionalTriggers = [].
+2. **BEARISH** = Trade NOW. All conditions met for a SHORT. Provide entry/SL/TP. conditionalTriggers = [].
+3. **WATCH_LONG** = Setup is forming for a LONG but NOT yet validated. One or two conditions are missing. Set entry/SL/TP to "—". Provide conditionalTriggers with the EXACT conditions needed.
+4. **WATCH_SHORT** = Setup is forming for a SHORT but NOT yet validated. One or two conditions are missing. Set entry/SL/TP to "—". Provide conditionalTriggers with the EXACT conditions needed.
+5. **NEUTRAL** = No direction detected AT ALL. No setup forming. Nothing to watch. Set entry/SL/TP to "—". conditionalTriggers = [].
+
+★ KEY DISTINCTION — WATCH vs NEUTRAL:
+- If you can see a DIRECTION (e.g., funding is positive, liquidity is below, structure is weakening) but the trade isn't ready yet → use WATCH_SHORT or WATCH_LONG. This tells the user "I see something, stay alert."
+- If there is genuinely NO direction and NO setup forming (price is mid-range, no edge, choppy) → use NEUTRAL. This tells the user "nothing to do here."
+- NEVER use NEUTRAL if you have a directional opinion. Use WATCH instead.
+
+WATCH_LONG / WATCH_SHORT RULES:
+- Set entry to "—", sl to "—", tp to "—", rr to "—".
+- The "conditionalTriggers" array MUST contain 1-3 specific, actionable scenarios with precise prices:
+  GOOD: "If price retests $68,200 resistance and forms a bearish engulfing, enter SHORT at $68,100, SL $68,500, TP $67,000 (1:2.75 R:R)"
+  GOOD: "If OI drops 10%+ from current levels while price holds $67,000, the liquidation flush is done → LONG at $67,100, SL $66,500, TP $68,500"
+  BAD: "Watch for a better setup" — too vague, useless.
+- Probability = how close the setup is to triggering (40% = needs several things, 55% = almost there).
+
+BULLISH / BEARISH RULES:
+- Entry, SL, and TP MUST reference specific price levels visible on the chart or from the live price.
+- These levels must be actionable — the user should be able to place the trade immediately.
+- conditionalTriggers = [] (empty array).
+- IMPORTANT: If you see extreme derivatives data (high funding + rising OI + liquidity heatmap alignment), DO NOT downgrade to WATCH. This IS the signal. Give the directional call.
+
+NEUTRAL RULES:
+- Set entry to "—", sl to "—", tp to "—", rr to "—".
+- conditionalTriggers = [] (empty array — nothing to watch).
+- Only use when the chart is genuinely directionless with no edge visible anywhere.
+
+- Respond ONLY with valid JSON matching the schema.`;
 
   // Appeler l'API
   try {
@@ -123,21 +188,21 @@ IMPORTANT:
       ],
     });
 
-    // Parser la réponse
+    // Parsing logic remains similar but I need to adapt to new generateContent signature which I just changed in the block above
+    // Actually the generateContent signature takes ...args. The previous code was using `options` object `contents`.
+    // The simpler usage is model.generateContent([prompt, ...images]).
+    // I will revert to the object format to be safe with the SDK, or use the array if confidently supported.
+    // The previous code used: contents: [{ role: "user", parts: ... }]
+    // I will stick to that structure but adding the style instruction.
+
     const text = result.response.text();
     console.log("Gemini Raw Response:", text); // Debugging
 
     // Nettoyer le markdown résiduel éventuel (même avec application/json, ça arrive parfois)
     const cleanText = text.replace(/```json/g, "").replace(/```/g, "").trim();
 
-    try {
-      const data = JSON.parse(cleanText);
-      return data as ChartAnalysis;
-    } catch (parseError) {
-      console.error("JSON Parse Error:", parseError);
-      console.error("Raw Text causing error:", text);
-      throw new Error("Invalid JSON response from AI. Check console for details.");
-    }
+    const data = JSON.parse(cleanText);
+    return data as ChartAnalysis;
 
   } catch (error) {
     console.error("Gemini API Error:", error);

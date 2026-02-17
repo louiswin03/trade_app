@@ -1,10 +1,12 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { api } from '@/lib/api';
 
 export interface ChatMessage {
   role: 'user' | 'model';
   text: string;
-  images?: string[]; // base64 strings
+  images?: string[];     // base64 — en mémoire seulement (session courante)
+  imageKeys?: string[];  // clés MinIO — persistées en BDD
   timestamp: number;
 }
 
@@ -21,6 +23,7 @@ export interface AnalysisResult {
   strategy: string;
   timeframe: string;
   probability?: string;
+  conditionalTriggers?: string[];
   chatMessages: ChatMessage[];
 }
 
@@ -33,6 +36,8 @@ export interface CustomStrategy {
 export type Tab = 'terminal' | 'markets' | 'history' | 'settings';
 type TerminalState = 'input' | 'processing' | 'result';
 
+const MAX_HISTORY_SIZE = 50;
+
 interface TradingState {
   activeTab: Tab;
   terminalState: TerminalState;
@@ -42,22 +47,33 @@ interface TradingState {
   geminiApiKey: string;
   hapticFeedback: boolean;
   streamResponses: boolean;
+  analysisStyle: 'balanced' | 'high-winrate' | 'high-rr';
+
+  // API connection status
+  apiConnected: boolean;
 
   setActiveTab: (tab: Tab) => void;
   setTerminalState: (state: TerminalState) => void;
   setCurrentAnalysis: (analysis: AnalysisResult) => void;
-  saveToHistory: (analysis: AnalysisResult) => void;
-  loadFromHistory: (id: string) => void;
-  clearHistory: () => void;
 
-  addCustomStrategy: (strategy: CustomStrategy) => void;
-  removeCustomStrategy: (id: string) => void;
+  // Async actions — communiquent avec Supabase
+  saveToHistory: (analysis: AnalysisResult, imageFiles?: File[]) => Promise<void>;
+  fetchHistory: () => Promise<void>;
+  loadFromHistory: (id: string) => Promise<void>;
+  clearHistory: () => Promise<void>;
+
+  addCustomStrategy: (strategy: CustomStrategy) => Promise<void>;
+  removeCustomStrategy: (id: string) => Promise<void>;
+  fetchStrategies: () => Promise<void>;
 
   appendChatMessage: (analysisId: string, message: ChatMessage) => void;
+
+  checkApiConnection: () => Promise<void>;
 
   setGeminiApiKey: (key: string) => void;
   setHapticFeedback: (v: boolean) => void;
   setStreamResponses: (v: boolean) => void;
+  setAnalysisStyle: (style: 'balanced' | 'high-winrate' | 'high-rr') => void;
 }
 
 export const useTradingStore = create<TradingState>()(
@@ -71,53 +87,196 @@ export const useTradingStore = create<TradingState>()(
       geminiApiKey: '',
       hapticFeedback: false,
       streamResponses: false,
+      analysisStyle: 'balanced',
+      apiConnected: false,
 
       setActiveTab: (tab) => set({ activeTab: tab }),
       setTerminalState: (state) => set({ terminalState: state }),
       setCurrentAnalysis: (analysis) => set({ currentAnalysis: analysis }),
-      saveToHistory: (analysis) =>
-        set((state) => ({ history: [analysis, ...state.history] })),
-      loadFromHistory: (id) => {
-        const item = get().history.find((h) => h.id === id);
-        if (item) set({ currentAnalysis: item, activeTab: 'terminal', terminalState: 'result' });
+
+      // ========================================
+      // Vérifie que Supabase est accessible
+      // ========================================
+      checkApiConnection: async () => {
+        try {
+          await api.health();
+          set({ apiConnected: true });
+        } catch {
+          set({ apiConnected: false });
+        }
       },
-      clearHistory: () => set({ history: [] }),
 
-      addCustomStrategy: (strategy) => set((state) => ({
-        customStrategies: [...state.customStrategies, strategy]
-      })),
-      removeCustomStrategy: (id) => set((state) => ({
-        customStrategies: state.customStrategies.filter(s => s.id !== id)
-      })),
+      // ========================================
+      // HISTORY — Sauvegarde via Supabase
+      // ========================================
+      saveToHistory: async (analysis, imageFiles) => {
+        // 1. Mise à jour locale immédiate (pour que l'UI réagisse instantanément)
+        set((state) => ({
+          history: [analysis, ...state.history].slice(0, MAX_HISTORY_SIZE)
+        }));
 
-      appendChatMessage: (analysisId, message) => set((state) => {
-        const updatedHistory = state.history.map(h =>
-          h.id === analysisId
-            ? { ...h, chatMessages: [...(h.chatMessages || []), message] }
-            : h
-        );
-        const updatedCurrent = state.currentAnalysis?.id === analysisId
-          ? { ...state.currentAnalysis, chatMessages: [...(state.currentAnalysis!.chatMessages || []), message] }
-          : state.currentAnalysis;
+        // 2. Upload des images vers Supabase Storage si connecté
+        if (get().apiConnected) {
+          try {
+            let imageKeys: string[] = [];
 
-        return {
-          history: updatedHistory,
-          currentAnalysis: updatedCurrent
-        };
-      }),
+            if (imageFiles && imageFiles.length > 0) {
+              const uploadResult = await api.uploadImages(analysis.id, imageFiles);
+              imageKeys = uploadResult.keys;
+            }
+
+            // 3. Préparer l'analyse pour Supabase (avec imageKeys au lieu de base64)
+            const analysisForDb = {
+              ...analysis,
+              chatMessages: analysis.chatMessages.map((msg, idx) => ({
+                role: msg.role,
+                text: msg.text,
+                imageKeys: idx === 0 && msg.role === 'user' ? imageKeys : [],
+                timestamp: msg.timestamp,
+              })),
+            };
+
+            await api.saveAnalysis(analysisForDb);
+          } catch (error) {
+            console.warn('Failed to save to API, data kept in memory:', error);
+          }
+        }
+      },
+
+      fetchHistory: async () => {
+        if (!get().apiConnected) return;
+
+        try {
+          const { analyses } = await api.getHistory();
+          set({ history: analyses });
+        } catch (error) {
+          console.warn('Failed to fetch history from API:', error);
+        }
+      },
+
+      loadFromHistory: async (id) => {
+        // D'abord, essayer de charger depuis l'API (avec les chat messages + images)
+        if (get().apiConnected) {
+          try {
+            const { analysis } = await api.getAnalysis(id);
+            set({
+              currentAnalysis: analysis,
+              activeTab: 'terminal',
+              terminalState: 'result',
+            });
+            return;
+          } catch (error) {
+            console.warn('Failed to load from API, falling back to local:', error);
+          }
+        }
+
+        // Fallback : charger depuis le state local
+        const item = get().history.find((h) => h.id === id);
+        if (item) {
+          set({ currentAnalysis: item, activeTab: 'terminal', terminalState: 'result' });
+        }
+      },
+
+      clearHistory: async () => {
+        set({ history: [] });
+
+        if (get().apiConnected) {
+          try {
+            await api.clearHistory();
+          } catch (error) {
+            console.warn('Failed to clear history on API:', error);
+          }
+        }
+      },
+
+      // ========================================
+      // STRATEGIES — CRUD via Supabase
+      // ========================================
+      fetchStrategies: async () => {
+        if (!get().apiConnected) return;
+
+        try {
+          const { strategies } = await api.getStrategies();
+          set({ customStrategies: strategies });
+        } catch (error) {
+          console.warn('Failed to fetch strategies from API:', error);
+        }
+      },
+
+      addCustomStrategy: async (strategy) => {
+        // Mise à jour locale immédiate
+        set((state) => ({
+          customStrategies: [...state.customStrategies, strategy]
+        }));
+
+        if (get().apiConnected) {
+          try {
+            await api.saveStrategy(strategy);
+          } catch (error) {
+            console.warn('Failed to save strategy to API:', error);
+          }
+        }
+      },
+
+      removeCustomStrategy: async (id) => {
+        set((state) => ({
+          customStrategies: state.customStrategies.filter(s => s.id !== id)
+        }));
+
+        if (get().apiConnected) {
+          try {
+            await api.deleteStrategy(id);
+          } catch (error) {
+            console.warn('Failed to delete strategy from API:', error);
+          }
+        }
+      },
+
+      // ========================================
+      // CHAT — Mise à jour locale + sync Supabase
+      // ========================================
+      appendChatMessage: (analysisId, message) => {
+        set((state) => {
+          const updatedHistory = state.history.map(h =>
+            h.id === analysisId
+              ? { ...h, chatMessages: [...(h.chatMessages || []), message] }
+              : h
+          );
+          const updatedCurrent = state.currentAnalysis?.id === analysisId
+            ? { ...state.currentAnalysis, chatMessages: [...(state.currentAnalysis!.chatMessages || []), message] }
+            : state.currentAnalysis;
+
+          return {
+            history: updatedHistory,
+            currentAnalysis: updatedCurrent,
+          };
+        });
+
+        // Sync en background (fire & forget)
+        if (get().apiConnected) {
+          api.addChatMessage(analysisId, {
+            role: message.role,
+            text: message.text,
+            imageKeys: message.imageKeys || [],
+            timestamp: message.timestamp,
+          }).catch(err => console.warn('Failed to sync chat message:', err));
+        }
+      },
 
       setGeminiApiKey: (key) => set({ geminiApiKey: key }),
       setHapticFeedback: (v) => set({ hapticFeedback: v }),
       setStreamResponses: (v) => set({ streamResponses: v }),
+      setAnalysisStyle: (style) => set({ analysisStyle: style }),
     }),
     {
       name: 'trade-lens-storage',
+      // Seuls les petits settings UI restent dans localStorage
+      // L'historique et les stratégies sont dans Supabase (PostgreSQL)
       partialize: (state) => ({
-        history: state.history,
-        customStrategies: state.customStrategies,
         geminiApiKey: state.geminiApiKey,
         hapticFeedback: state.hapticFeedback,
         streamResponses: state.streamResponses,
+        analysisStyle: state.analysisStyle,
       }),
     }
   )

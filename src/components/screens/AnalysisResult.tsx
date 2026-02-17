@@ -1,9 +1,10 @@
-import { TrendingUp, LogIn, ShieldAlert, ShieldCheck, Scale, ArrowLeft, Send, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { TrendingUp, LogIn, ShieldAlert, ShieldCheck, Scale, ArrowLeft, Send, Image as ImageIcon, Loader2, X, Eye } from 'lucide-react';
 import { useTradingStore } from '@/store/useTradingStore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useState, useRef, useEffect } from 'react';
 import { sendChatMessage } from '@/lib/gemini';
+import { api } from '@/lib/api';
 
 export function AnalysisResult() {
   const { currentAnalysis, setTerminalState, appendChatMessage } = useTradingStore();
@@ -24,9 +25,15 @@ export function AnalysisResult() {
   const bias = currentAnalysis.bias.toUpperCase();
   const isNeutral = bias === 'NEUTRAL';
   const isBullish = bias === 'BULLISH';
+  const isBearish = bias === 'BEARISH';
+  const isWatchLong = bias === 'WATCH_LONG';
+  const isWatchShort = bias === 'WATCH_SHORT';
+  const isWatch = isWatchLong || isWatchShort;
+  const isDirectional = isBullish || isBearish;
 
-  const biasColor = isNeutral ? 'text-yellow-500' : isBullish ? 'text-primary' : 'text-secondary';
-  const biasGlow = isNeutral ? '' : isBullish ? 'glow-green' : 'glow-red';
+  const biasColor = isNeutral ? 'text-yellow-500' : isWatch ? 'text-orange-400' : isBullish ? 'text-primary' : 'text-secondary';
+  const biasGlow = isDirectional ? (isBullish ? 'glow-green' : 'glow-red') : '';
+  const biasLabel = isWatchLong ? 'WATCH LONG' : isWatchShort ? 'WATCH SHORT' : bias;
 
   const dataPoints = [
     { icon: LogIn, label: 'ENTRY', value: currentAnalysis.entry, color: 'text-accent' },
@@ -106,32 +113,82 @@ export function AnalysisResult() {
 
       <div className="text-center py-4">
         <p className="font-mono-terminal text-[10px] text-muted-foreground tracking-widest mb-1">MARKET SENTIMENT:</p>
-        <h1 className={`font-mono-terminal text-5xl font-extrabold ${biasColor} ${biasGlow}`}>
-          {currentAnalysis.bias.toUpperCase()}
+        <h1 className={`font-mono-terminal ${isWatch ? 'text-4xl' : 'text-5xl'} font-extrabold ${biasColor} ${biasGlow}`}>
+          {biasLabel}
         </h1>
         <div className="flex items-center justify-center gap-2 mt-2">
           {isNeutral ? (
             <Scale size={16} className={biasColor} />
+          ) : isWatch ? (
+            <Eye size={16} className={biasColor} />
           ) : (
             <TrendingUp size={16} className={biasColor} />
           )}
           <span className={`font-mono-terminal text-xs ${biasColor}`}>
-            {isNeutral ? 'WAIT FOR BETTER SETUP' : `STRONG ${isBullish ? 'BUY' : 'SELL'} SIGNAL DETECTED`}
+            {isNeutral
+              ? 'NO SETUP DETECTED'
+              : isWatch
+                ? `${isWatchLong ? 'LONG' : 'SHORT'} SETUP FORMING — NOT YET VALIDATED`
+                : `STRONG ${isBullish ? 'BUY' : 'SELL'} SIGNAL DETECTED`}
           </span>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        {dataPoints.map((dp) => (
-          <div key={dp.label} className="bg-card rounded-lg border border-border p-3 flex flex-col gap-1">
-            <div className="flex items-center gap-1.5">
-              <dp.icon size={14} className={dp.color} />
-              <span className="font-mono-terminal text-[10px] text-muted-foreground tracking-widest">{dp.label}</span>
+      {/* Trade levels / Watch triggers / Neutral */}
+      {isDirectional ? (
+        /* BULLISH / BEARISH — Show entry/SL/TP/RR cards */
+        <div className="grid grid-cols-2 gap-3">
+          {dataPoints.map((dp) => (
+            <div key={dp.label} className="bg-card rounded-lg border border-border p-3 flex flex-col gap-1">
+              <div className="flex items-center gap-1.5">
+                <dp.icon size={14} className={dp.color} />
+                <span className="font-mono-terminal text-[10px] text-muted-foreground tracking-widest">{dp.label}</span>
+              </div>
+              <span className="font-mono-terminal text-lg font-bold text-foreground">{dp.value}</span>
             </div>
-            <span className="font-mono-terminal text-lg font-bold text-foreground">{dp.value}</span>
+          ))}
+        </div>
+      ) : isWatch ? (
+        /* WATCH_LONG / WATCH_SHORT — Show direction + conditional triggers */
+        <div className="space-y-3">
+          <div className={`border rounded-lg p-4 text-center ${isWatchLong ? 'bg-primary/5 border-primary/20' : 'bg-secondary/5 border-secondary/20'}`}>
+            <p className={`font-mono-terminal text-xs tracking-wider uppercase mb-1 ${isWatchLong ? 'text-primary/80' : 'text-secondary/80'}`}>
+              {isWatchLong ? '⟡ Long setup forming' : '⟡ Short setup forming'}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              Conditions not all met yet. Triggers below show what to watch for.
+            </p>
           </div>
-        ))}
-      </div>
+
+          {/* Conditional Triggers */}
+          {currentAnalysis.conditionalTriggers && currentAnalysis.conditionalTriggers.length > 0 && (
+            <div className={`border rounded-lg p-4 ${isWatchLong ? 'bg-primary/5 border-primary/15' : 'bg-secondary/5 border-secondary/15'}`}>
+              <div className="flex items-center gap-2 mb-3">
+                <Eye size={14} className={isWatchLong ? 'text-primary' : 'text-secondary'} />
+                <span className={`font-mono-terminal text-[10px] tracking-widest uppercase ${isWatchLong ? 'text-primary' : 'text-secondary'}`}>
+                  Triggers to validate
+                </span>
+              </div>
+              <div className="space-y-3">
+                {currentAnalysis.conditionalTriggers.map((trigger, i) => (
+                  <div key={i} className="flex gap-2">
+                    <span className={`font-mono-terminal text-xs mt-0.5 shrink-0 ${isWatchLong ? 'text-primary' : 'text-secondary'}`}>▸</span>
+                    <p className="text-sm text-muted-foreground leading-relaxed">{trigger}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* NEUTRAL — Nothing to do */
+        <div className="bg-yellow-500/5 border border-yellow-500/20 rounded-lg p-4 text-center">
+          <p className="font-mono-terminal text-xs text-yellow-500/80 tracking-wider uppercase mb-1">No setup detected</p>
+          <p className="text-sm text-muted-foreground">
+            No clear direction or edge. Nothing to watch right now.
+          </p>
+        </div>
+      )}
 
       <div className="bg-card rounded-lg border border-border p-4">
         <div className="flex items-center justify-between mb-3">
@@ -160,10 +217,18 @@ export function AnalysisResult() {
           {(currentAnalysis.chatMessages || []).slice(2).map((msg, i) => (
             <div key={i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div className={`max-w-[85%] p-3 rounded-lg text-sm ${msg.role === 'user' ? 'bg-accent/10 border border-accent/20 text-foreground' : 'bg-muted border border-border text-muted-foreground'}`}>
+                {/* Affiche les images : base64 (session courante) OU imageKeys (depuis Supabase Storage) */}
                 {msg.images && msg.images.length > 0 && (
                   <div className="flex flex-wrap gap-2 mb-2">
                     {msg.images.map((img, idx) => (
                       <img key={idx} src={`data:image/jpeg;base64,${img}`} className="h-20 rounded object-cover border border-white/10" />
+                    ))}
+                  </div>
+                )}
+                {msg.imageKeys && msg.imageKeys.length > 0 && (!msg.images || msg.images.length === 0) && (
+                  <div className="flex flex-wrap gap-2 mb-2">
+                    {msg.imageKeys.map((key, idx) => (
+                      <img key={idx} src={api.getImageUrl(key)} className="h-20 rounded object-cover border border-white/10" />
                     ))}
                   </div>
                 )}

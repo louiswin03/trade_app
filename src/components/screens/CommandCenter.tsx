@@ -18,7 +18,8 @@ import { analyzeChart } from '@/lib/gemini';
 export function CommandCenter() {
   const {
     setTerminalState, setCurrentAnalysis, saveToHistory,
-    customStrategies, addCustomStrategy, removeCustomStrategy
+    customStrategies, addCustomStrategy, removeCustomStrategy,
+    analysisStyle, fetchStrategies, checkApiConnection,
   } = useTradingStore();
 
   const [images, setImages] = useState<{ base64: string; mimeType: string; preview: string; file: File }[]>([]);
@@ -44,6 +45,8 @@ export function CommandCenter() {
     // Fetch Market Data on mount
     fetchFearAndGreed().then(setFng);
     fetchTopNews().then(setNews);
+    // Check Supabase connection and fetch strategies
+    checkApiConnection().then(() => fetchStrategies());
   }, []);
 
   const processFile = useCallback((file: File) => {
@@ -135,7 +138,13 @@ export function CommandCenter() {
 
     try {
       const res = await analyzeChart(
-        images.map(i => i.file), customStrat ? customStrat.name : strategy, timeframe, enhancedContext, livePrice, customInstruction
+        images.map(i => i.file),
+        customStrat ? customStrat.name : strategy,
+        timeframe,
+        enhancedContext,
+        livePrice,
+        customInstruction,
+        analysisStyle
       );
 
       const initialUserMsg: any = {
@@ -162,7 +171,8 @@ export function CommandCenter() {
         chatMessages: [initialUserMsg, initialAiMsg]
       };
       setCurrentAnalysis(analysis);
-      saveToHistory(analysis);
+      // Passe les fichiers image pour upload vers Supabase Storage
+      await saveToHistory(analysis, images.map(i => i.file));
       setTerminalState('result');
     } catch (err: any) {
       console.error('Analysis failed:', err);
@@ -311,6 +321,7 @@ export function CommandCenter() {
             <SelectItem value="position">Position Trading</SelectItem>
             <SelectItem value="breakout">Breakout</SelectItem>
             <SelectItem value="reversal">Reversal</SelectItem>
+            <SelectItem value="liquidation_reversal">Liquidation / Funding Squeeze</SelectItem>
             {(customStrategies || []).length > 0 && <div className="h-px bg-border my-1" />}
             {(customStrategies || []).map(s => (
               <div key={s.id} className="relative group">

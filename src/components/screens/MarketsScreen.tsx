@@ -1,5 +1,5 @@
-import { TrendingUp, TrendingDown, Loader2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { TrendingUp, TrendingDown, Loader2, ArrowLeft } from 'lucide-react';
+import { useEffect, useState, useRef } from 'react';
 import { fetchBinanceTicker, TickerData } from '@/lib/binance';
 
 const TRACKED_PAIRS = [
@@ -9,14 +9,74 @@ const TRACKED_PAIRS = [
 
 interface MarketTicker {
   pair: string;
+  symbol: string; // raw symbol like BTCUSDT
   price: string;
   change: string;
   up: boolean;
 }
 
+function TradingViewChart({ symbol, onBack }: { symbol: string; onBack: () => void }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!containerRef.current) return;
+
+    containerRef.current.innerHTML = '';
+
+    const script = document.createElement('script');
+    script.src = 'https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js';
+    script.type = 'text/javascript';
+    script.async = true;
+    script.innerHTML = JSON.stringify({
+      autosize: true,
+      symbol: `BINANCE:${symbol}`,
+      interval: "60",
+      timezone: "Etc/UTC",
+      theme: "dark",
+      style: "1",
+      locale: "en",
+      backgroundColor: "rgba(10, 10, 10, 1)",
+      gridColor: "rgba(255, 255, 255, 0.04)",
+      hide_top_toolbar: false,
+      hide_legend: false,
+      allow_symbol_change: false,
+      save_image: false,
+      calendar: false,
+      hide_volume: false,
+      support_host: "https://www.tradingview.com",
+    });
+
+    containerRef.current.appendChild(script);
+  }, [symbol]);
+
+  return (
+    <div className="flex flex-col h-[calc(100vh-80px)]">
+      <div className="flex items-center gap-3 p-3 border-b border-border">
+        <button
+          onClick={onBack}
+          className="flex items-center gap-1.5 text-muted-foreground hover:text-accent transition-colors"
+        >
+          <ArrowLeft size={16} />
+          <span className="font-mono-terminal text-[10px] uppercase tracking-widest">Back</span>
+        </button>
+        <span className="font-mono-terminal text-xs font-bold text-foreground tracking-wider">
+          {symbol.replace('USDT', '/USDT')}
+        </span>
+      </div>
+      <div className="flex-1 min-h-0">
+        <div
+          ref={containerRef}
+          className="tradingview-widget-container w-full h-full"
+        />
+      </div>
+    </div>
+  );
+}
+
 export function MarketsScreen() {
   const [tickers, setTickers] = useState<MarketTicker[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -35,8 +95,6 @@ export function MarketsScreen() {
             const changeVal = parseFloat(t.changePercent);
             const priceVal = parseFloat(t.price);
 
-            // Format price: remove trailing overly precise decimals for improved readability
-            // but keep enough for low value coins (like DOGE)
             let formattedPrice = priceVal.toLocaleString('en-US', {
               minimumFractionDigits: priceVal < 1 ? 4 : 2,
               maximumFractionDigits: priceVal < 1 ? 6 : 2
@@ -44,6 +102,7 @@ export function MarketsScreen() {
 
             return {
               pair: t.symbol.replace('USDT', '/USD'),
+              symbol: t.symbol,
               price: `$${formattedPrice}`,
               change: `${changeVal > 0 ? '+' : ''}${changeVal.toFixed(2)}%`,
               up: changeVal >= 0
@@ -59,13 +118,17 @@ export function MarketsScreen() {
     };
 
     loadPrices();
-    const interval = setInterval(loadPrices, 5000); // Update every 5 seconds
+    const interval = setInterval(loadPrices, 5000);
 
     return () => {
       mounted = false;
       clearInterval(interval);
     };
   }, []);
+
+  if (selectedSymbol) {
+    return <TradingViewChart symbol={selectedSymbol} onBack={() => setSelectedSymbol(null)} />;
+  }
 
   return (
     <div className="flex flex-col gap-4 p-4 pb-20">
@@ -88,9 +151,10 @@ export function MarketsScreen() {
           {tickers.map((t) => (
             <div
               key={t.pair}
-              className={`bg-card rounded-lg border p-3 transition-colors ${t.up
-                  ? 'border-primary/20 hover:border-primary/40' // Bullish: green border
-                  : 'border-secondary/20 hover:border-secondary/40' // Bearish: red border
+              onClick={() => setSelectedSymbol(t.symbol)}
+              className={`bg-card rounded-lg border p-3 transition-colors cursor-pointer active:scale-[0.97] ${t.up
+                  ? 'border-primary/20 hover:border-primary/40'
+                  : 'border-secondary/20 hover:border-secondary/40'
                 }`}
             >
               <div className="flex items-center justify-between mb-2">
