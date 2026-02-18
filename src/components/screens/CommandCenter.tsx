@@ -22,7 +22,7 @@ export function CommandCenter() {
     analysisStyle, fetchStrategies, checkApiConnection,
   } = useTradingStore();
 
-  const [images, setImages] = useState<{ base64: string; mimeType: string; preview: string; file: File }[]>([]);
+  const [images, setImages] = useState<{ base64: string; mimeType: string; preview: string; file: File; timeframe: string }[]>([]);
   const [strategy, setStrategy] = useState('');
   const [timeframe, setTimeframe] = useState('');
   const [symbol, setSymbol] = useState('');
@@ -54,7 +54,7 @@ export function CommandCenter() {
     reader.onload = () => {
       const result = reader.result as string;
       const base64 = result.split(',')[1];
-      setImages(prev => [...prev, { base64, mimeType: file.type, preview: result, file }]);
+      setImages(prev => [...prev, { base64, mimeType: file.type, preview: result, file, timeframe: '' }]);
     };
     reader.readAsDataURL(file);
   }, []);
@@ -136,21 +136,36 @@ export function CommandCenter() {
     const customStrat = (customStrategies || []).find(s => s.id === strategy);
     const customInstruction = customStrat ? customStrat.instruction : undefined;
 
+    // Multi-TF : résoudre le timeframe effectif de chaque image et trier top-down
+    const TF_ORDER: Record<string, number> = { '1w': 7, '1d': 6, '4h': 5, '1h': 4, '15m': 3, '5m': 2, '1m': 1 };
+    const resolvedImages = images.map(img => ({
+      ...img,
+      effectiveTf: img.timeframe || timeframe || 'unknown'
+    }));
+    const sortedImages = [...resolvedImages].sort(
+      (a, b) => (TF_ORDER[b.effectiveTf] || 0) - (TF_ORDER[a.effectiveTf] || 0)
+    );
+    const perImageTimeframes = sortedImages.map(i => i.effectiveTf);
+    const uniqueTfs = [...new Set(perImageTimeframes)];
+    const isMultiTF = uniqueTfs.length > 1;
+
     try {
       const res = await analyzeChart(
-        images.map(i => i.file),
+        sortedImages.map(i => i.file),
         customStrat ? customStrat.name : strategy,
         timeframe,
         enhancedContext,
         livePrice,
         customInstruction,
-        analysisStyle
+        analysisStyle,
+        isMultiTF ? perImageTimeframes : undefined
       );
 
+      const tfLabel = isMultiTF ? uniqueTfs.join(' > ') : timeframe;
       const initialUserMsg: any = {
         role: 'user',
-        text: `Analyze this chart.\nStrategy: ${customStrat ? customStrat.name : strategy}\nTimeframe: ${timeframe}\nContext: ${enhancedContext}\n${livePrice ? `Live Price: ${livePrice}` : ''}`,
-        images: images.map(i => i.base64),
+        text: `Analyze this chart.\nStrategy: ${customStrat ? customStrat.name : strategy}\nTimeframe: ${tfLabel}\nContext: ${enhancedContext}\n${livePrice ? `Live Price: ${livePrice}` : ''}`,
+        images: sortedImages.map(i => i.base64),
         timestamp: Date.now()
       };
 
@@ -164,15 +179,15 @@ export function CommandCenter() {
         id: crypto.randomUUID(),
         timestamp: Date.now(),
         ...res,
-        // Append symbol/price/sentiment to context for history visibility
         context: `${symbol ? `[${symbol} @ ${livePrice || 'N/A'}] ` : ''}${enhancedContext}`.trim(),
         strategy: customStrat ? customStrat.name : strategy,
         timeframe,
+        timeframesAnalyzed: isMultiTF ? uniqueTfs : undefined,
         chatMessages: [initialUserMsg, initialAiMsg]
       };
       setCurrentAnalysis(analysis);
       // Passe les fichiers image pour upload vers Supabase Storage
-      await saveToHistory(analysis, images.map(i => i.file));
+      await saveToHistory(analysis, sortedImages.map(i => i.file));
       setTerminalState('result');
     } catch (err: any) {
       console.error('Analysis failed:', err);
@@ -206,18 +221,40 @@ export function CommandCenter() {
         {images.length > 0 ? (
           <div className="flex flex-wrap gap-2 p-2 justify-center w-full">
             {images.map((img, idx) => (
-              <div key={idx} className="relative group">
-                <img src={img.preview} alt={`Chart ${idx}`} className="h-[100px] w-auto rounded object-contain border border-border" />
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setImages(prev => prev.filter((_, i) => i !== idx));
-                  }}
-                  className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                >
-                  <Trash2 size={10} />
-                </button>
-                {idx === 0 && <span className="absolute bottom-0 left-0 bg-accent text-[8px] text-accent-foreground px-1 rounded-bl">MAIN</span>}
+              <div key={idx} className="relative group flex flex-col items-center gap-1">
+                <div className="relative">
+                  <img src={img.preview} alt={`Chart ${idx}`} className="h-[100px] w-auto rounded object-contain border border-border" />
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setImages(prev => prev.filter((_, i) => i !== idx));
+                    }}
+                    className="absolute -top-1 -right-1 bg-red-500 text-white rounded-full p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+                  >
+                    <Trash2 size={10} />
+                  </button>
+                  {idx === 0 && <span className="absolute bottom-0 left-0 bg-accent text-[8px] text-accent-foreground px-1 rounded-bl">MAIN</span>}
+                </div>
+                {/* Per-image TF selector */}
+                <div onClick={(e) => e.stopPropagation()}>
+                  <Select
+                    value={img.timeframe || ''}
+                    onValueChange={(v) => setImages(prev => prev.map((im, i) => i === idx ? { ...im, timeframe: v } : im))}
+                  >
+                    <SelectTrigger className="h-5 w-[56px] text-[8px] font-mono-terminal bg-card/90 border-border px-1">
+                      <SelectValue placeholder="TF?" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-card border-border">
+                      <SelectItem value="1m">1m</SelectItem>
+                      <SelectItem value="5m">5m</SelectItem>
+                      <SelectItem value="15m">15m</SelectItem>
+                      <SelectItem value="1h">1H</SelectItem>
+                      <SelectItem value="4h">4H</SelectItem>
+                      <SelectItem value="1d">1D</SelectItem>
+                      <SelectItem value="1w">1W</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
             ))}
             {/* Small Plus button to add more easily without clearing */}
@@ -344,7 +381,7 @@ export function CommandCenter() {
       {/* Timeframe */}
       <div className="space-y-1.5">
         <label className="font-mono-terminal text-[10px] uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-          <Clock size={12} className="text-accent" /> Timeframe
+          <Clock size={12} className="text-accent" /> Primary Timeframe
         </label>
         <Select value={timeframe} onValueChange={setTimeframe}>
           <SelectTrigger className="bg-muted border-border font-mono-terminal text-sm">

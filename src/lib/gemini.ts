@@ -57,7 +57,8 @@ export async function analyzeChart(
   marketContext: string,
   livePrice?: string | null,
   customInstruction?: string,
-  analysisStyle: 'balanced' | 'high-winrate' | 'high-rr' = 'balanced'
+  analysisStyle: 'balanced' | 'high-winrate' | 'high-rr' = 'balanced',
+  perImageTimeframes?: string[] // Multi-TF : un timeframe par image
 ): Promise<ChartAnalysis> {
   // Récupérer la clé API depuis .env
   const apiKey = import.meta.env.VITE_GOOGLE_API_KEY;
@@ -107,13 +108,30 @@ export async function analyzeChart(
     - Do NOT be overly cautious — if the data tells a clear story, give the call.`;
   }
 
+  // Déterminer si c'est une analyse multi-timeframe
+  const uniqueTimeframes = perImageTimeframes ? [...new Set(perImageTimeframes)] : [];
+  const isMultiTF = uniqueTimeframes.length > 1;
+
+  const multiTfBlock = isMultiTF
+    ? `\nMULTI-TIMEFRAME ANALYSIS PROTOCOL:
+You are receiving ${files.length} chart images at different timeframes:
+${perImageTimeframes!.map((tf, i) => `- Image ${i + 1}: ${tf.toUpperCase()} timeframe`).join('\n')}
+
+EXECUTE TOP-DOWN ANALYSIS:
+1. Start with the HIGHEST timeframe image — identify the macro trend, key weekly/daily levels, and overall market structure.
+2. Move to each lower timeframe IN ORDER — confirm or invalidate the higher-TF bias. Look for confluence.
+3. Use the LOWEST timeframe for precise entry/SL/TP levels.
+4. If higher TF is bullish but lower TF shows a pullback, this may be a LONG entry opportunity (buy the dip in an uptrend).
+5. If higher TF conflicts with lower TF, weight the higher TF more heavily (70/30 rule).
+6. Your reasoning array MUST include a dedicated entry for EACH timeframe analyzed, stating what you observe on that specific chart.\n`
+    : `\nYou are receiving ${files.length} image(s). If multiple images, they may show different indicators or views of the same timeframe.\n`;
+
   const prompt = `${ANALYSIS_PERSONA}
 
-TASK: Analyze the provided trading chart screenshot(s) (${files.length} image(s)). If multiple images are provided, they may show different timeframes or different indicators for the same asset — use ALL of them to form a complete picture.
-
+TASK: Analyze the provided trading chart screenshot(s) (${files.length} image(s)).${multiTfBlock}
 PARAMETERS:
 - Strategy: ${strategy}
-- Timeframe being analyzed: ${timeframe}
+- ${isMultiTF ? `Timeframes: ${uniqueTimeframes.join(' → ')}` : `Timeframe being analyzed: ${timeframe}`}
 - Market Context from user: ${marketContext}
 ${livePrice ? `- CURRENT LIVE PRICE: $${livePrice} — Use this to determine exactly where price is relative to the levels you identify on the chart. This is more accurate than guessing from the chart visually.` : ''}
 

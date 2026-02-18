@@ -10,6 +10,7 @@ import { AnalysisResult } from "@/components/screens/AnalysisResult";
 import { HistoryJournal } from "@/components/screens/HistoryJournal";
 import { MarketsScreen } from "@/components/screens/MarketsScreen";
 import { SettingsScreen } from "@/components/screens/SettingsScreen";
+import { WatchlistScreen } from "@/components/screens/WatchlistScreen";
 import { useTradingStore } from "@/store/useTradingStore";
 import { useEffect } from "react";
 
@@ -38,6 +39,7 @@ function AppContent() {
           </>
         )}
         {activeTab === 'markets' && <MarketsScreen />}
+        {activeTab === 'watchlist' && <WatchlistScreen />}
         {activeTab === 'history' && <HistoryJournal />}
         {activeTab === 'settings' && <SettingsScreen />}
       </main>

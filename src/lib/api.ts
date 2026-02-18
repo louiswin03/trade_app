@@ -69,6 +69,19 @@ export const api = {
       timeframe: row.timeframe,
       probability: row.probability,
       conditionalTriggers: row.conditional_triggers || [],
+      timeframesAnalyzed: row.timeframes_analyzed || [],
+      tradeTaken: row.trade_taken || false,
+      tradeResult: row.trade_result || null,
+      actualEntry: row.actual_entry || null,
+      actualSl: row.actual_sl || null,
+      actualTp: row.actual_tp || null,
+      actualRr: row.actual_rr || null,
+      pnlPercent: row.pnl_percent != null ? Number(row.pnl_percent) : null,
+      closedAt: row.closed_at || null,
+      tradeNotes: row.trade_notes || null,
+      tradeTags: row.trade_tags || [],
+      onWatchlist: row.on_watchlist || false,
+      watchlistAddedAt: row.watchlist_added_at || null,
       chatMessages: [], // Pas de messages dans la liste
     }));
 
@@ -118,6 +131,19 @@ export const api = {
         timeframe: analysis.timeframe,
         probability: analysis.probability,
         conditionalTriggers: analysis.conditional_triggers || [],
+        timeframesAnalyzed: analysis.timeframes_analyzed || [],
+        tradeTaken: analysis.trade_taken || false,
+        tradeResult: analysis.trade_result || null,
+        actualEntry: analysis.actual_entry || null,
+        actualSl: analysis.actual_sl || null,
+        actualTp: analysis.actual_tp || null,
+        actualRr: analysis.actual_rr || null,
+        pnlPercent: analysis.pnl_percent != null ? Number(analysis.pnl_percent) : null,
+        closedAt: analysis.closed_at || null,
+        tradeNotes: analysis.trade_notes || null,
+        tradeTags: analysis.trade_tags || [],
+        onWatchlist: analysis.on_watchlist || false,
+        watchlistAddedAt: analysis.watchlist_added_at || null,
         chatMessages,
       },
     };
@@ -142,6 +168,7 @@ export const api = {
         timeframe: analysis.timeframe,
         probability: analysis.probability || null,
         conditional_triggers: analysis.conditionalTriggers || [],
+        timeframes_analyzed: analysis.timeframesAnalyzed || null,
       }, { onConflict: 'id' });
 
     if (analysisError) throw new Error(`Failed to save analysis: ${analysisError.message}`);
@@ -253,6 +280,45 @@ export const api = {
   getImageUrl: (key: string): string => {
     const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(key);
     return data.publicUrl;
+  },
+
+  // ===================== Trade Tracking =====================
+
+  /** Met à jour les champs de suivi de trade pour une analyse */
+  updateTradeRecord: async (analysisId: string, tradeData: any): Promise<void> => {
+    const updatePayload: Record<string, any> = {};
+    if (tradeData.tradeTaken !== undefined) updatePayload.trade_taken = tradeData.tradeTaken;
+    if (tradeData.tradeResult !== undefined) updatePayload.trade_result = tradeData.tradeResult;
+    if (tradeData.actualEntry !== undefined) updatePayload.actual_entry = tradeData.actualEntry;
+    if (tradeData.actualSl !== undefined) updatePayload.actual_sl = tradeData.actualSl;
+    if (tradeData.actualTp !== undefined) updatePayload.actual_tp = tradeData.actualTp;
+    if (tradeData.actualRr !== undefined) updatePayload.actual_rr = tradeData.actualRr;
+    if (tradeData.pnlPercent !== undefined) updatePayload.pnl_percent = tradeData.pnlPercent;
+    if (tradeData.closedAt !== undefined) updatePayload.closed_at = tradeData.closedAt;
+    if (tradeData.tradeNotes !== undefined) updatePayload.trade_notes = tradeData.tradeNotes;
+    if (tradeData.tradeTags !== undefined) updatePayload.trade_tags = tradeData.tradeTags;
+
+    const { error } = await supabase
+      .from('analyses')
+      .update(updatePayload)
+      .eq('id', analysisId);
+
+    if (error) throw new Error(`Failed to update trade record: ${error.message}`);
+  },
+
+  // ===================== Watchlist =====================
+
+  /** Met à jour le statut watchlist d'une analyse */
+  updateWatchlist: async (analysisId: string, onWatchlist: boolean, watchlistAddedAt: number | null): Promise<void> => {
+    const { error } = await supabase
+      .from('analyses')
+      .update({
+        on_watchlist: onWatchlist,
+        watchlist_added_at: watchlistAddedAt,
+      })
+      .eq('id', analysisId);
+
+    if (error) throw new Error(`Failed to update watchlist: ${error.message}`);
   },
 
   // ===================== Strategies =====================

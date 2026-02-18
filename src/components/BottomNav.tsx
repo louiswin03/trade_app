@@ -1,9 +1,10 @@
-import { Terminal, BarChart3, History, Settings } from 'lucide-react';
+import { Terminal, BarChart3, History, Settings, Eye } from 'lucide-react';
 import { useTradingStore, type Tab } from '@/store/useTradingStore';
 
 const navItems: { icon: typeof Terminal; label: string; tab: Tab }[] = [
   { icon: Terminal, label: 'Terminal', tab: 'terminal' },
   { icon: BarChart3, label: 'Markets', tab: 'markets' },
+  { icon: Eye, label: 'Watch', tab: 'watchlist' },
   { icon: History, label: 'History', tab: 'history' },
   { icon: Settings, label: 'Settings', tab: 'settings' },
 ];

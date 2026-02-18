@@ -25,6 +25,25 @@ export interface AnalysisResult {
   probability?: string;
   conditionalTriggers?: string[];
   chatMessages: ChatMessage[];
+
+  // Multi-timeframe
+  timeframesAnalyzed?: string[];
+
+  // Trade tracking
+  tradeTaken?: boolean;
+  tradeResult?: 'win' | 'loss' | 'breakeven' | null;
+  actualEntry?: string | null;
+  actualSl?: string | null;
+  actualTp?: string | null;
+  actualRr?: string | null;
+  pnlPercent?: number | null;
+  closedAt?: number | null;
+  tradeNotes?: string | null;
+  tradeTags?: string[];
+
+  // Watchlist
+  onWatchlist?: boolean;
+  watchlistAddedAt?: number | null;
 }
 
 export interface CustomStrategy {
@@ -33,7 +52,7 @@ export interface CustomStrategy {
   instruction: string;
 }
 
-export type Tab = 'terminal' | 'markets' | 'history' | 'settings';
+export type Tab = 'terminal' | 'markets' | 'watchlist' | 'history' | 'settings';
 type TerminalState = 'input' | 'processing' | 'result';
 
 const MAX_HISTORY_SIZE = 50;
@@ -67,6 +86,16 @@ interface TradingState {
   fetchStrategies: () => Promise<void>;
 
   appendChatMessage: (analysisId: string, message: ChatMessage) => void;
+
+  // Trade tracking
+  updateTradeRecord: (analysisId: string, tradeData: Partial<Pick<AnalysisResult,
+    'tradeTaken' | 'tradeResult' | 'actualEntry' | 'actualSl' | 'actualTp' |
+    'actualRr' | 'pnlPercent' | 'closedAt' | 'tradeNotes' | 'tradeTags'
+  >>) => Promise<void>;
+
+  // Watchlist
+  addToWatchlist: (analysisId: string) => Promise<void>;
+  removeFromWatchlist: (analysisId: string) => Promise<void>;
 
   checkApiConnection: () => Promise<void>;
 
@@ -260,6 +289,72 @@ export const useTradingStore = create<TradingState>()(
             imageKeys: message.imageKeys || [],
             timestamp: message.timestamp,
           }).catch(err => console.warn('Failed to sync chat message:', err));
+        }
+      },
+
+      // ========================================
+      // TRADE TRACKING — Mise à jour résultat
+      // ========================================
+      updateTradeRecord: async (analysisId, tradeData) => {
+        // 1. Update local optimiste
+        set((state) => ({
+          history: state.history.map(h =>
+            h.id === analysisId ? { ...h, ...tradeData } : h
+          ),
+          currentAnalysis: state.currentAnalysis?.id === analysisId
+            ? { ...state.currentAnalysis, ...tradeData }
+            : state.currentAnalysis,
+        }));
+
+        // 2. Sync Supabase
+        if (get().apiConnected) {
+          try {
+            await api.updateTradeRecord(analysisId, tradeData);
+          } catch (error) {
+            console.warn('Failed to update trade record:', error);
+          }
+        }
+      },
+
+      // ========================================
+      // WATCHLIST — Ajouter/retirer des analyses WATCH
+      // ========================================
+      addToWatchlist: async (analysisId) => {
+        const now = Date.now();
+        set((state) => ({
+          history: state.history.map(h =>
+            h.id === analysisId ? { ...h, onWatchlist: true, watchlistAddedAt: now } : h
+          ),
+          currentAnalysis: state.currentAnalysis?.id === analysisId
+            ? { ...state.currentAnalysis, onWatchlist: true, watchlistAddedAt: now }
+            : state.currentAnalysis,
+        }));
+
+        if (get().apiConnected) {
+          try {
+            await api.updateWatchlist(analysisId, true, now);
+          } catch (error) {
+            console.warn('Failed to add to watchlist:', error);
+          }
+        }
+      },
+
+      removeFromWatchlist: async (analysisId) => {
+        set((state) => ({
+          history: state.history.map(h =>
+            h.id === analysisId ? { ...h, onWatchlist: false, watchlistAddedAt: null } : h
+          ),
+          currentAnalysis: state.currentAnalysis?.id === analysisId
+            ? { ...state.currentAnalysis, onWatchlist: false, watchlistAddedAt: null }
+            : state.currentAnalysis,
+        }));
+
+        if (get().apiConnected) {
+          try {
+            await api.updateWatchlist(analysisId, false, null);
+          } catch (error) {
+            console.warn('Failed to remove from watchlist:', error);
+          }
         }
       },
 
